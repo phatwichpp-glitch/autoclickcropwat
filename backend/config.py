@@ -24,7 +24,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import sys
 import threading
 import time
 from datetime import date
@@ -50,13 +49,12 @@ MAX_YEAR = 2100
 
 def _app_base_dir() -> Path:
     """โฟลเดอร์ฐานสำหรับเก็บ config — ตอนรันแบบ dev (python) ใช้โฟลเดอร์ backend/
-    ตามปกติ แต่ตอนถูก build เป็น .exe ด้วย PyInstaller (--onefile) ห้ามใช้
-    Path(__file__) เพราะจะชี้ไปที่ temp extraction dir (sys._MEIPASS) ที่ถูกลบทิ้ง
-    ทุกครั้งที่ปิดโปรแกรม — ต้องเก็บไว้ข้างๆ ตัว .exe เองแทนเพื่อให้ค่าที่ตั้งไว้อยู่ถาวร
-    ข้ามการเปิดโปรแกรมแต่ละครั้ง"""
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).parent
-    return Path(__file__).parent
+    ตามปกติ แต่ตอนถูก build เป็น .exe ด้วย PyInstaller ห้ามใช้ Path(__file__) เพราะจะชี้ไปที่
+    temp extraction dir (sys._MEIPASS) — แบบไฟล์เดียวเก็บข้างตัว .exe, แบบติดตั้ง (v1.5.0) เก็บที่
+    %LOCALAPPDATA%\\CropWatAutoRunner (ดู app_paths.py)"""
+    import app_paths
+
+    return app_paths.base_dir()
 
 
 DATA_DIR = _app_base_dir() / "data"

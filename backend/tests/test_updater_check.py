@@ -97,3 +97,82 @@ def test_releases_page_without_tag_is_error(monkeypatch):
     ))
     r = updater.check_for_update()
     assert r["error"] and not r["update_available"]
+
+
+# ---- v1.5.0 แบบติดตั้ง ----------------------------------------------------------
+import app_paths  # noqa: E402
+
+
+def _api_with(tag, *names):
+    return {"tag_name": tag, "body": "", "assets": [
+        {"name": n, "browser_download_url": f"https://x/{tag}/{n}"} for n in names]}
+
+
+def _mode(monkeypatch, *, frozen, installed):
+    monkeypatch.setattr(app_paths, "is_frozen", lambda: frozen)
+    monkeypatch.setattr(app_paths, "is_installed", lambda: installed)
+
+
+def test_installed_updates_through_setup(monkeypatch):
+    _mode(monkeypatch, frozen=True, installed=True)
+    monkeypatch.setattr(updater, "APP_VERSION", "1.5.0")
+    monkeypatch.setattr(updater.urllib.request, "urlopen", _fake_urlopen(
+        api=_api_with("v1.5.1", updater.ASSET_NAME, updater.SETUP_ASSET_NAME)))
+    r = updater.check_for_update()
+    assert r["update_available"] and not r["migrate"]
+    assert r["asset_url"].endswith("/" + updater.SETUP_ASSET_NAME)
+
+
+def test_installed_same_version_no_update(monkeypatch):
+    _mode(monkeypatch, frozen=True, installed=True)
+    monkeypatch.setattr(updater, "APP_VERSION", "1.5.0")
+    monkeypatch.setattr(updater.urllib.request, "urlopen", _fake_urlopen(
+        api=_api_with("v1.5.0", updater.ASSET_NAME, updater.SETUP_ASSET_NAME)))
+    assert not updater.check_for_update()["update_available"]
+
+
+def test_portable_same_version_offers_switch_to_installer(monkeypatch):
+    _mode(monkeypatch, frozen=True, installed=False)
+    monkeypatch.setattr(updater, "APP_VERSION", "1.5.0")
+    monkeypatch.setattr(updater.urllib.request, "urlopen", _fake_urlopen(
+        api=_api_with("v1.5.0", updater.ASSET_NAME, updater.SETUP_ASSET_NAME)))
+    r = updater.check_for_update()
+    assert r["update_available"] and r["migrate"]
+    assert r["asset_url"].endswith("/" + updater.SETUP_ASSET_NAME)
+
+
+def test_portable_without_setup_asset_keeps_exe_swap(monkeypatch):
+    _mode(monkeypatch, frozen=True, installed=False)
+    monkeypatch.setattr(updater, "APP_VERSION", "1.4.1")
+    monkeypatch.setattr(updater.urllib.request, "urlopen", _fake_urlopen(
+        api=_api_with("v1.4.2", updater.ASSET_NAME)))
+    r = updater.check_for_update()
+    assert r["update_available"] and not r["migrate"]
+    assert r["asset_url"].endswith("/" + updater.ASSET_NAME)
+
+
+def test_installed_fallback_builds_setup_url(monkeypatch):
+    _mode(monkeypatch, frozen=True, installed=True)
+    monkeypatch.setattr(updater, "APP_VERSION", "1.5.0")
+    monkeypatch.setattr(updater.urllib.request, "urlopen", _fake_urlopen(
+        api=_rate_limited(),
+        web_url="https://github.com/phatwichpp-glitch/autoclickcropwat/releases/tag/v1.5.2",
+    ))
+    r = updater.check_for_update()
+    assert r["update_available"]
+    assert r["asset_url"] == (
+        "https://github.com/phatwichpp-glitch/autoclickcropwat/releases/download/v1.5.2/CropWatAutoRunner-Setup.exe"
+    )
+
+
+def test_copy_settings_never_overwrites(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    src = tmp_path / "portable" / "data"
+    src.mkdir(parents=True)
+    (src / "config.json").write_text('{"a": 1}', encoding="utf-8")
+    assert app_paths.copy_settings_to_installed(src)
+    target = tmp_path / "local" / "CropWatAutoRunner" / "data" / "config.json"
+    assert target.read_text(encoding="utf-8") == '{"a": 1}'
+    (src / "config.json").write_text('{"a": 2}', encoding="utf-8")
+    assert not app_paths.copy_settings_to_installed(src)
+    assert target.read_text(encoding="utf-8") == '{"a": 1}'

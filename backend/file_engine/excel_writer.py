@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from openpyxl import Workbook, load_workbook
+from openpyxl.comments import Comment
 from openpyxl.formatting.rule import ColorScaleRule
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
@@ -51,6 +52,16 @@ from file_engine.txt_parser import (
 )
 
 logger = logging.getLogger("excel_writer")
+
+# ชื่อ field ใน ParsedCandidateResult ของแถวที่ CropWat อาจตัดทศนิยม (ดู txt_parser._resolve_totals)
+_METRIC_FIELD = {
+    "Actual water use by crop (mm)": "actual_water_use_mm",
+    "Potential water use by crop (mm)": "potential_water_use_mm",
+    "Total rainfall (mm)": "total_rainfall_mm",
+    "Effective rainfall (mm)": "effective_rainfall_mm",
+    "Moist deficit at harvest (mm)": "moist_deficit_at_harvest_mm",
+    "Actual irrigation requirement (mm)": "actual_irrigation_requirement_mm",
+}
 
 METRIC_ROWS = [
     ("ค่า % yield reduction", lambda r: r.yield_reduction_pct),
@@ -199,7 +210,12 @@ def _write_result_sheet(wb: Workbook, parsed: dict, all_mmdd: list[str]) -> None
             for col_idx, mmdd in enumerate(all_mmdd, start=3):
                 result = year_data.get(mmdd)
                 if result is not None:
-                    ws.cell(row=row_idx, column=col_idx, value=getter(result))
+                    cell = ws.cell(row=row_idx, column=col_idx, value=getter(result))
+                    note = dict(result.inexact).get(_METRIC_FIELD.get(label, ""))
+                    if note:
+                        # CropWat ตัดทศนิยมค่านี้ในไฟล์ .txt — ระบายสี + บอกที่มาของตัวเลขในเซลล์
+                        cell.fill = _WARN_FILL
+                        cell.comment = Comment(note, "CropWat Auto-runner", width=320, height=90)
             row_idx += 1
         ws.cell(row=first_row_of_block, column=1, value=year).font = _BOLD
         ws.merge_cells(
@@ -309,6 +325,12 @@ def _write_notes_sheet(
         remarks: list[str] = []
         if notes.year_errors.get(year):
             remarks.append(notes.year_errors[year])
+        inexact_dates = [m for m, r in sorted(parsed.get(year, {}).items()) if r.inexact]
+        if inexact_dates:
+            remarks.append(
+                "CropWat ตัดทศนิยมบางค่าในไฟล์ .txt (เซลล์สีส้มในแผ่น Result — ชี้เมาส์ดูที่มาของตัวเลข): "
+                + ", ".join(_format_mmdd(m) for m in inexact_dates)
+            )
         if parse_failures.get(year):
             remarks.append("ไฟล์ .txt ที่ไม่ได้นำมาใช้: " + ", ".join(parse_failures[year]))
         if notes.error_shots.get(year):

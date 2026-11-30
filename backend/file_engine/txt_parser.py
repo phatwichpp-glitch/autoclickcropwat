@@ -52,6 +52,8 @@ class ParsedCandidateResult:
     reduction_etc_stage_b: float
     reduction_etc_stage_c: float
     reduction_etc_stage_d: float
+    # ค่าที่ไม่ใช่ค่าเต็มจาก CropWat (CropWat ตัดทศนิยม — ดู _resolve_totals): ((ชื่อ field, หมายเหตุ), ...)
+    inexact: tuple[tuple[str, str], ...] = ()
 
 
 class TxtParseError(Exception):
@@ -77,6 +79,88 @@ def _numbers_after_label(label: str, text: str, count: int) -> list[float]:
     return [float(n) for n in numbers[:count]]
 
 
+# ---------------------------------------------------------------------------
+# ค่าใน "Totals:" ที่ CropWat ตัดทศนิยม
+#
+# CropWat พิมพ์ช่องตัวเลขใน Totals กว้างคงที่ 5 ตัวอักษร ค่าที่ต้องใช้มากกว่านั้นจะถูก "ตัดข้อความ"
+# ทิ้งท้าย (ไม่ใช่ปัดเศษ): ฝนรวม 1019.1 -> "1019.", Actual irrigation requirement -145.5 -> "-145."
+# (ยืนยันกับภาพหน้าต่าง CropWat ของวันปลูกเดียวกันที่แสดงค่าเต็ม 1019.1 / -145.5) ตัวเลขในหน้าต่าง
+# เป็นข้อความที่วาดลงไป ไม่ใช่ช่องที่อ่านค่าได้ (ตรวจสด 2026-11-30) จึงต้องกู้จากค่าอื่นในไฟล์เดียวกัน:
+#   - Total rainfall = Effective rainfall + Total rain loss  — ตรงเป๊ะ (ไฟล์จริง 5,744/5,744 ไฟล์)
+#     ใช้แก้ตัวใดตัวหนึ่งในสามตัวนี้ได้แบบไม่คลาด
+#   - Actual irrigation requirement = Potential water use - Effective rainfall — นิยามของ CropWat
+#     แต่คำนวณจากค่าที่ปัดแล้ว ตรงเป๊ะ 4,395/5,728 ไฟล์ ที่เหลือคลาด 0.1 -> ทำเครื่องหมาย "ประมาณ"
+#   - ค่าอื่น (Actual water use, Moist deficit) ไม่มีสูตรที่ใช้ได้ -> คงเลขจำนวนเต็มไว้ + ทำเครื่องหมาย
+# ---------------------------------------------------------------------------
+
+_TOTALS_LABELS = {
+    "actual_water_use_mm": "Actual water use by crop",
+    "potential_water_use_mm": "Potential water use by crop",
+    "total_rainfall_mm": "Total rainfall",
+    "effective_rainfall_mm": "Effective rainfall",
+    "rain_loss_mm": "Total rain loss",
+    "moist_deficit_at_harvest_mm": "Moist deficit at harvest",
+    "actual_irrigation_requirement_mm": "Actual irrigation requirement",
+}
+
+
+def _has_decimals(raw: str) -> bool:
+    return bool(re.search(r"\.\d", raw))
+
+
+def _truncated_range(raw: str) -> tuple[float, float]:
+    """ช่วงค่าจริงที่เป็นไปได้ของเลขที่ถูกตัด เช่น "1019." -> (1019.0, 1019.9), "-145." -> (-145.9, -145.0)"""
+    whole = float(raw.rstrip("."))
+    return (whole - 0.9, whole) if raw.startswith("-") else (whole, whole + 0.9)
+
+
+def _fits(value: float, raw: str) -> bool:
+    lo, hi = _truncated_range(raw)
+    return lo - 1e-9 <= value <= hi + 1e-9
+
+
+def _resolve_totals(raw: dict[str, Optional[str]]) -> tuple[dict[str, float], tuple[tuple[str, str], ...]]:
+    """คืน (ค่าที่ใช้, หมายเหตุของค่าที่ไม่ใช่ค่าเต็มจาก CropWat) — หมายเหตุเป็น (ชื่อ field, ข้อความ)"""
+    values = {k: float(v) for k, v in raw.items() if v is not None}
+    exact = {k for k, v in raw.items() if v is not None and _has_decimals(v)}
+    notes: dict[str, str] = {}
+
+    # 1) กลุ่มฝน: TR = ER + RL ตรงเป๊ะ — แก้ได้ทีละตัวเมื่ออีกสองตัวมีทศนิยมครบ
+    tr, er, rl = "total_rainfall_mm", "effective_rainfall_mm", "rain_loss_mm"
+    missing = [k for k in (tr, er, rl) if k not in exact]
+    if len(missing) == 1 and all(k in values for k in (tr, er, rl)):
+        k = missing[0]
+        rebuilt = round(
+            {tr: values[er] + values[rl], er: values[tr] - values[rl], rl: values[tr] - values[er]}[k], 1
+        )
+        if _fits(rebuilt, raw[k]):
+            values[k] = rebuilt
+            exact.add(k)
+
+    # 2) AIR = PWU - ER และกลับกัน PWU = AIR + ER — คลาดได้ 0.1 จากการปัดเศษ
+    air, pwu, er = "actual_irrigation_requirement_mm", "potential_water_use_mm", "effective_rainfall_mm"
+    for target, formula, note in (
+        (air, lambda: values[pwu] - values[er], "Potential water use − Effective rainfall"),
+        (pwu, lambda: values[air] + values[er], "Actual irrigation requirement + Effective rainfall"),
+    ):
+        deps = {air, pwu, er} - {target}
+        if target in exact or raw.get(target) is None or not deps <= exact:
+            continue
+        lo, hi = _truncated_range(raw[target])
+        values[target] = round(min(max(formula(), lo), hi), 1)
+        notes[target] = (
+            f"CropWat ตัดทศนิยมในไฟล์ ({raw[target]}) — ค่านี้คำนวณจาก {note} อาจคลาดจากหน้าจอ CropWat ได้ ±0.1"
+        )
+        exact.add(target)  # ใช้ต่อเป็นตัวตั้งได้ แต่ยังมีหมายเหตุกำกับ
+
+    # 3) ที่เหลือกู้ไม่ได้ — คงเลขจำนวนเต็มไว้ บอกช่วงค่าจริง
+    for k, v in raw.items():
+        if v is not None and k not in exact:
+            lo, hi = _truncated_range(v)
+            notes[k] = f"CropWat ตัดทศนิยมในไฟล์ ({v}) — ค่าจริงอยู่ระหว่าง {lo:.1f} ถึง {hi:.1f}"
+    return values, tuple(sorted(notes.items()))
+
+
 def parse_txt(path: Path) -> ParsedCandidateResult:
     text = Path(path).read_text(encoding="cp1252", errors="replace")
 
@@ -90,9 +174,15 @@ def parse_txt(path: Path) -> ParsedCandidateResult:
     )
     yield_red = _search(r"Yield red\.:\s*(?P<val>" + _FLOAT_RE + r")\s*%", text)
 
-    def totals(label: str) -> float:
-        m = _search(rf"{re.escape(label)}\s+(?P<val>{_FLOAT_RE})\s*mm", text)
-        return float(m.group("val"))
+    def totals_raw(label: str) -> Optional[str]:
+        m = re.search(rf"{re.escape(label)}\s+(?P<val>{_FLOAT_RE})\s*mm", text)
+        return m.group("val") if m else None
+
+    raw = {k: totals_raw(label) for k, label in _TOTALS_LABELS.items()}
+    for k, v in raw.items():
+        if v is None and k != "rain_loss_mm":  # rain loss ใช้แค่ช่วยกู้ค่า ไม่บังคับมี
+            raise TxtParseError(f"หาค่า {_TOTALS_LABELS[k]!r} ในส่วน Totals ไม่เจอ")
+    totals, inexact = _resolve_totals(raw)
 
     stage_a, stage_b, stage_c, stage_d = _numbers_after_label("Reductions in ETc", text, 4)
 
@@ -104,12 +194,13 @@ def parse_txt(path: Path) -> ParsedCandidateResult:
         planting_date=header.group("planting"),
         harvest_date=header2.group("harvest"),
         yield_reduction_pct=float(yield_red.group("val")),
-        actual_water_use_mm=totals("Actual water use by crop"),
-        potential_water_use_mm=totals("Potential water use by crop"),
-        total_rainfall_mm=totals("Total rainfall"),
-        effective_rainfall_mm=totals("Effective rainfall"),
-        moist_deficit_at_harvest_mm=totals("Moist deficit at harvest"),
-        actual_irrigation_requirement_mm=totals("Actual irrigation requirement"),
+        actual_water_use_mm=totals["actual_water_use_mm"],
+        potential_water_use_mm=totals["potential_water_use_mm"],
+        total_rainfall_mm=totals["total_rainfall_mm"],
+        effective_rainfall_mm=totals["effective_rainfall_mm"],
+        moist_deficit_at_harvest_mm=totals["moist_deficit_at_harvest_mm"],
+        actual_irrigation_requirement_mm=totals["actual_irrigation_requirement_mm"],
+        inexact=tuple((k, n) for k, n in inexact if k != "rain_loss_mm"),
         reduction_etc_stage_a=stage_a,
         reduction_etc_stage_b=stage_b,
         reduction_etc_stage_c=stage_c,

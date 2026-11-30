@@ -1945,11 +1945,17 @@ async function checkUpdate(manual = false) {
     if (info.update_available) {
       const updBtn = document.getElementById("btn-update");
       updBtn.hidden = false;
-      updBtn.lastChild.textContent = `อัปเดตเป็น v${info.latest}`;
+      // v1.5.0 — info.migrate = ตัวนี้เป็นแบบไฟล์เดียว จะเปลี่ยนเป็น "แบบติดตั้ง" (เลขเวอร์ชันอาจเท่าเดิม)
+      updBtn.lastChild.textContent = info.migrate ? "เปลี่ยนเป็นแบบติดตั้ง" : `อัปเดตเป็น v${info.latest}`;
       // เด้งแจ้งเตือนเต็มจอ "ทุกครั้ง" ที่เปิดโปรแกรมแล้วมีเวอร์ชันใหม่ (จงใจไม่มี
       // ปุ่ม "ไม่ต้องเตือนอีก" — กันคนใช้เวอร์ชันเก่าค้างไว้ทั้งที่ตัวแก้บั๊กออกแล้ว)
-      document.getElementById("upd-ver").textContent = `v${info.latest}`;
-      document.getElementById("upd-notes").textContent = (info.notes || "").trim();
+      document.getElementById("upd-ver").textContent = info.migrate ? `v${info.latest} แบบติดตั้ง` : `v${info.latest}`;
+      const migrateNote = info.migrate
+        ? "ตั้งแต่ v1.5.0 โปรแกรมเปลี่ยนเป็น \"แบบติดตั้ง\" — เปิดเร็วขึ้น มีไอคอนบนหน้าจอ (Desktop) และในเมนู Start " +
+          "ค่าที่ตั้งไว้จะย้ายไปให้อัตโนมัติ ไม่ต้องตั้งใหม่ หลังติดตั้งเสร็จให้เปิดโปรแกรมจากไอคอนใหม่ " +
+          "(ไฟล์ .exe เดิมจะเปิดตัวที่ติดตั้งแล้วให้เอง จะเก็บไว้หรือลบทิ้งก็ได้)\n\n"
+        : "";
+      document.getElementById("upd-notes").textContent = (migrateNote + (info.notes || "")).trim();
       updateModal.hidden = false;
     } else if (manual && info.error) {
       // v1.1.1 — เดิมไม่ดู info.error เลย: เช็คไม่ได้ (เช่น GitHub จำกัดจำนวนครั้ง) แต่ขึ้นว่า

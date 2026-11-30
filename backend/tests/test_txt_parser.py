@@ -119,3 +119,96 @@ def test_truncated_yield_table_raises(tmp_path: Path):
     p.write_text(truncated, encoding="cp1252")
     with pytest.raises(TxtParseError):
         parse_txt(p)
+
+
+
+def _variant(tmp_path: Path, **lines: str) -> Path:
+    """SAMPLE_TXT ที่แทนค่าบางช่องใน Totals ด้วยค่าที่ CropWat ตัดทศนิยม (ตัวเลขสมมติ)"""
+    text = SAMPLE_TXT
+    for old, new in lines.items():
+        old = old.replace("_", " ")
+        assert old in text, old
+        text = text.replace(old, new)
+    p = tmp_path / "variant.txt"
+    p.write_text(text, encoding="cp1252")
+    return p
+
+
+TR = "Total rainfall                501.9  mm"
+ER = "Effective rainfall            358.3  mm"
+RL = "Total rain loss               143.6  mm"
+AIR = "Actual irrigation requirement  41.0  mm"
+AWU = "Actual water use by crop       358.5  mm"
+
+
+def test_no_truncation_has_no_notes(sample_file: Path):
+    assert parse_txt(sample_file).inexact == ()
+
+
+def test_total_rainfall_over_1000_recovered_exactly(tmp_path: Path):
+    """CropWat ตัด 1019.7 เหลือ "1019." — กู้จาก Effective + Rain loss ได้ตรงเป๊ะ ไม่ต้องมีหมายเหตุ"""
+    p = _variant(tmp_path, **{
+        TR: "Total rainfall                1019.  mm",
+        ER: "Effective rainfall            612.4  mm",
+        RL: "Total rain loss               407.3  mm",
+    })
+    r = parse_txt(p)
+    assert r.total_rainfall_mm == 1019.7
+    assert r.inexact == ()
+
+
+def test_rain_loss_over_1000_does_not_break_rainfall(tmp_path: Path):
+    """Rain loss ถูกตัดแทน — Total rainfall ยังมีทศนิยมครบ ค่าที่ใช้ไม่เปลี่ยน"""
+    p = _variant(tmp_path, **{
+        TR: "Total rainfall                1402.5  mm",
+        ER: "Effective rainfall            391.2  mm",
+        RL: "Total rain loss               1011.  mm",
+    })
+    r = parse_txt(p)
+    assert (r.total_rainfall_mm, r.effective_rainfall_mm, r.inexact) == (1402.5, 391.2, ())
+
+
+def test_effective_rainfall_over_1000_recovered_exactly(tmp_path: Path):
+    p = _variant(tmp_path, **{
+        TR: "Total rainfall                1350.0  mm",
+        ER: "Effective rainfall            1012.  mm",
+        RL: "Total rain loss               337.6  mm",
+    })
+    assert parse_txt(p).effective_rainfall_mm == 1012.4
+
+
+def test_truncated_rainfall_inconsistent_keeps_value_and_flags(tmp_path: Path):
+    """ผลบวกไม่ตรงกับเลขจำนวนเต็มที่ CropWat พิมพ์ — ห้ามเดา คงค่าเดิมและทำเครื่องหมาย"""
+    p = _variant(tmp_path, **{TR: "Total rainfall                1019.  mm"})
+    r = parse_txt(p)
+    assert r.total_rainfall_mm == 1019.0
+    assert dict(r.inexact)["total_rainfall_mm"].endswith("1019.0 ถึง 1019.9")
+
+
+def test_negative_irrigation_requirement_estimated_and_flagged(tmp_path: Path):
+    """-145.5 ถูกตัดเหลือ "-145." — คำนวณจาก Potential - Effective และบอกว่าคลาดได้ ±0.1"""
+    p = _variant(tmp_path, **{
+        ER: "Effective rainfall            481.7  mm",
+        "Potential water use by crop    399.3  mm": "Potential water use by crop    336.2  mm",
+        AIR: "Actual irrigation requirement -145.  mm",
+    })
+    r = parse_txt(p)
+    assert r.actual_irrigation_requirement_mm == -145.5
+    assert "±0.1" in dict(r.inexact)["actual_irrigation_requirement_mm"]
+
+
+def test_irrigation_requirement_estimate_clamped_to_printed_integer(tmp_path: Path):
+    """Potential - Effective = -146.0 แต่ CropWat พิมพ์ "-145." (ค่าจริง -145.0..-145.9) -> ใช้ -145.9"""
+    p = _variant(tmp_path, **{
+        ER: "Effective rainfall            482.2  mm",
+        "Potential water use by crop    399.3  mm": "Potential water use by crop    336.2  mm",
+        AIR: "Actual irrigation requirement -145.  mm",
+    })
+    assert parse_txt(p).actual_irrigation_requirement_mm == -145.9
+
+
+def test_unrecoverable_value_flagged_with_range(tmp_path: Path):
+    p = _variant(tmp_path, **{AWU: "Actual water use by crop       1003.  mm"})
+    r = parse_txt(p)
+    assert r.actual_water_use_mm == 1003.0
+    assert dict(r.inexact)["actual_water_use_mm"].endswith("1003.0 ถึง 1003.9")

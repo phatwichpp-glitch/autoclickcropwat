@@ -13,6 +13,12 @@ updater.py
      โปรแกรมเดิมปิดไปแล้วเท่านั้น — ใช้การ move ล้มเหลวเป็นตัวรอในตัว)
      แล้วเปิดโปรแกรมใหม่ให้เอง เสร็จแล้วลบตัวสคริปต์ทิ้ง
   3. spawn สคริปต์แบบ detached (ไม่ตายตามโปรแกรมแม่) แล้วปิดตัวเอง
+
+**v1.5.0 — แบบติดตั้ง**: Release แนบ 2 ไฟล์ — ตัวติดตั้ง (SETUP_ASSET_NAME) และ .exe ไฟล์เดียว
+(ASSET_NAME, ไว้ให้ตัวอัปเดตของ v1.4.x ที่หาไฟล์ชื่อนี้) ตั้งแต่ v1.5.0 อัปเดตผ่านตัวติดตั้งเสมอ:
+ดาวน์โหลดตัวติดตั้ง -> รอโปรแกรมนี้ปิดสนิท -> รันตัวติดตั้งแบบเงียบ -> ตัวติดตั้งเปิดโปรแกรมใหม่ให้เอง
+แบบไฟล์เดียวที่เจอตัวติดตั้งใน Release จะถูกเสนอให้ "เปลี่ยนเป็นแบบติดตั้ง" แม้เลขเวอร์ชันเท่ากัน
+(migrate) และคัดลอกค่าตั้งไปให้ก่อนติดตั้ง
 """
 
 from __future__ import annotations
@@ -33,6 +39,7 @@ logger = logging.getLogger("updater")
 
 REPO = "phatwichpp-glitch/autoclickcropwat"
 ASSET_NAME = "CropWatAutoRunner.exe"
+SETUP_ASSET_NAME = "CropWatAutoRunner-Setup.exe"
 API_LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
 
 
@@ -55,6 +62,8 @@ def check_for_update() -> dict:
         "notes": "",
         "asset_url": None,
         "error": None,
+        # v1.5.0: True = แบบไฟล์เดียวที่จะเปลี่ยนเป็นแบบติดตั้ง (อาจเป็นเลขเวอร์ชันเดียวกัน)
+        "migrate": False,
     }
     try:
         req = urllib.request.Request(
@@ -64,10 +73,8 @@ def check_for_update() -> dict:
         with urllib.request.urlopen(req, timeout=10) as resp:
             data = json.load(resp)
         latest_tag = (data.get("tag_name") or "").lstrip("v")
-        asset_url = next(
-            (a.get("browser_download_url") for a in data.get("assets", []) if a.get("name") == ASSET_NAME),
-            None,
-        )
+        assets = {a.get("name"): a.get("browser_download_url") for a in data.get("assets", [])}
+        exe_url, setup_url = assets.get(ASSET_NAME), assets.get(SETUP_ASSET_NAME)
         result["notes"] = (data.get("body") or "")[:2000]
     except Exception as api_exc:  # noqa: BLE001
         # v1.1.1 — GitHub API แบบไม่ล็อกอินจำกัด 60 ครั้ง/ชั่วโมง "ต่อ IP" เครื่องที่อยู่ใน
@@ -82,13 +89,25 @@ def check_for_update() -> dict:
             logger.warning("เช็คอัปเดตผ่านหน้า Releases ไม่สำเร็จ: %s", web_exc)
             result["error"] = f"เช็คอัปเดตไม่สำเร็จ (ดูอินเทอร์เน็ต): {api_exc}"
             return result
-        asset_url = f"https://github.com/{REPO}/releases/download/v{latest_tag}/{ASSET_NAME}"
+        base = f"https://github.com/{REPO}/releases/download/v{latest_tag}/"
+        exe_url = base + ASSET_NAME
+        # ตัวติดตั้งมีตั้งแต่ v1.5.0 — ก่อนหน้านั้นมีแต่ .exe
+        setup_url = base + SETUP_ASSET_NAME if _version_tuple(latest_tag) >= (1, 5, 0) else None
         result["notes"] = "รายละเอียดการเปลี่ยนแปลงดูได้ที่หน้า Releases ของโปรแกรมบน GitHub"
     result["latest"] = latest_tag
-    result["asset_url"] = asset_url
-    result["update_available"] = (
-        asset_url is not None and _version_tuple(latest_tag) > _version_tuple(APP_VERSION)
-    )
+    newer = _version_tuple(latest_tag) > _version_tuple(APP_VERSION)
+    import app_paths
+
+    if app_paths.is_installed():
+        result["asset_url"] = setup_url
+        result["update_available"] = setup_url is not None and newer
+    elif setup_url and app_paths.is_frozen() and _version_tuple(latest_tag) >= _version_tuple(APP_VERSION):
+        result["asset_url"] = setup_url
+        result["update_available"] = True
+        result["migrate"] = True
+    else:
+        result["asset_url"] = exe_url
+        result["update_available"] = exe_url is not None and newer
     return result
 
 
@@ -164,6 +183,10 @@ def apply_update() -> None:
     if not info["update_available"]:
         raise UpdateError(f"เป็นเวอร์ชันล่าสุดอยู่แล้ว (v{APP_VERSION})")
 
+    if info["asset_url"].endswith("/" + SETUP_ASSET_NAME):
+        _apply_via_setup(info)
+        return
+
     target_exe = Path(sys.executable)
     new_exe = target_exe.with_name("CropWatAutoRunner.update.exe")
 
@@ -217,4 +240,76 @@ def _spawn_swap_script(new_exe: Path, target_exe: Path) -> subprocess.Popen:
         close_fds=True,
         cwd=str(target_exe.parent),
         env=child_env,
+    )
+
+
+# v1.5.0 — อัปเดต/เปลี่ยนเป็นแบบติดตั้งผ่านตัวติดตั้ง: รอ process นี้ปิดสนิทก่อน (ไฟล์ในโฟลเดอร์โปรแกรม
+# ถูกใช้อยู่ ติดตั้งทับไม่ได้) แล้วรันตัวติดตั้งแบบเงียบ — ตัวติดตั้งเปิดโปรแกรมใหม่ให้เองในขั้น [Run]
+# path ทั้งหมดส่งผ่าน environment variable (ไม่ฝังในคำสั่ง) ด้วยเหตุผลเดียวกับ _UPDATER_BAT (ชื่อโฟลเดอร์ไทย)
+_SETUP_SWAP_PS = (
+    "Wait-Process -Id ([int]$env:CWAR_PID) -Timeout 120 -ErrorAction SilentlyContinue; "
+    "Start-Sleep -Seconds 1; "
+    "Start-Process -FilePath $env:CWAR_SETUP_EXE "
+    "-ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CLOSEAPPLICATIONS'"
+)
+
+
+def _clean_child_env() -> dict:
+    """env ของ PyInstaller ต้องไม่ตกทอดไปถึงโปรแกรมตัวใหม่ (ดูเหตุผลที่ _UPDATER_BAT)"""
+    return {k: v for k, v in os.environ.items() if not k.startswith(("_MEI", "_PYI"))}
+
+
+def _download(url: str, dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    req = urllib.request.Request(url, headers={"User-Agent": "CropWatAutoRunner"})
+    try:
+        with urllib.request.urlopen(req, timeout=600) as resp, open(dest, "wb") as f:
+            while True:
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+    except Exception as exc:  # noqa: BLE001
+        dest.unlink(missing_ok=True)
+        raise UpdateError(f"ดาวน์โหลดเวอร์ชันใหม่ไม่สำเร็จ: {exc}") from exc
+    if dest.stat().st_size < 5_000_000:
+        dest.unlink(missing_ok=True)
+        raise UpdateError("ไฟล์ที่ดาวน์โหลดมาเล็กผิดปกติ — ยกเลิกการอัปเดตไว้ก่อน")
+
+
+def _apply_via_setup(info: dict) -> None:
+    import app_paths
+
+    updates_dir = app_paths.user_data_root() / "updates"
+    if updates_dir.is_dir():  # ตัวติดตั้งของรอบก่อนๆ ไม่ใช้แล้ว
+        for old in updates_dir.glob("*.exe"):
+            old.unlink(missing_ok=True)
+    setup = updates_dir / f"CropWatAutoRunner-Setup-{info['latest']}.exe"
+    logger.info("กำลังดาวน์โหลดตัวติดตั้ง v%s จาก %s", info["latest"], info["asset_url"])
+    _download(info["asset_url"], setup)
+
+    if not app_paths.is_installed():
+        # แบบไฟล์เดียว -> แบบติดตั้ง: พาค่าที่ตั้งไว้ไปด้วย (ไม่ทับถ้าแบบติดตั้งมีค่าตั้งของตัวเองแล้ว)
+        copied = app_paths.copy_settings_to_installed(app_paths.exe_dir() / "data")
+        logger.info("เปลี่ยนเป็นแบบติดตั้ง — คัดลอกค่าตั้งเดิม: %s", copied)
+
+    _spawn_setup(setup)
+    logger.info("สั่งตัวติดตั้งแล้ว — ปิดโปรแกรมใน 1 วินาที ตัวติดตั้งจะเปิดโปรแกรมใหม่ให้เอง")
+    threading.Timer(1.0, os._exit, args=(0,)).start()
+
+
+def _spawn_setup(setup: Path) -> subprocess.Popen:
+    env = _clean_child_env()
+    env["CWAR_PID"] = str(os.getpid())
+    env["CWAR_SETUP_EXE"] = str(setup)
+    # CREATE_NO_WINDOW ไม่ใช่ DETACHED_PROCESS: PowerShell ที่ไม่มี console เลย (DETACHED) ไม่ทำงานสักบรรทัด
+    # (ทดสอบจริง 2026-11-30) — NO_WINDOW ได้ console ที่มองไม่เห็นและไม่ตายตามโปรแกรมนี้
+    CREATE_NO_WINDOW = 0x08000000
+    CREATE_NEW_PROCESS_GROUP = 0x00000200
+    return subprocess.Popen(
+        ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", _SETUP_SWAP_PS],
+        creationflags=CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
+        close_fds=True,
+        cwd=str(setup.parent),
+        env=env,
     )

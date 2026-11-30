@@ -59,8 +59,20 @@ def _exe_dir() -> Path:
     return Path(__file__).parent
 
 
+def _log_dir() -> Path:
+    """ที่เก็บไฟล์ log — แบบติดตั้งเก็บใน %LOCALAPPDATA%/CropWatAutoRunner (v1.5.0, ดู app_paths.py)"""
+    try:
+        import app_paths
+
+        d = app_paths.base_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+    except Exception:  # noqa: BLE001 -- log หาที่ลงไม่ได้ ห้ามทำให้โปรแกรมเปิดไม่ขึ้น
+        return _exe_dir()
+
+
 def _error_log_path() -> Path:
-    return _exe_dir() / "CropWatAutoRunner-error.log"
+    return _log_dir() / "CropWatAutoRunner-error.log"
 
 
 def _message_box(title: str, text: str, *, error: bool = True) -> None:
@@ -244,7 +256,7 @@ def _run_server(open_browser: bool = True) -> None:
         # v1.3.2 — เก็บ log ของการเปิดครั้งก่อนไว้ 1 ชุด (CropWatAutoRunner.prev.log): เดิม
         # filemode="w" ล้าง log ทุกครั้งที่เปิด ผู้ใช้ที่เจอค้างแล้วปิด-เปิดโปรแกรมใหม่จึงไม่
         # เหลือ log ของตอนที่มีปัญหาให้ส่งมาดู
-        log_path = _exe_dir() / "CropWatAutoRunner.log"
+        log_path = _log_dir() / "CropWatAutoRunner.log"
         try:
             if log_path.is_file() and log_path.stat().st_size > 0:
                 os.replace(log_path, log_path.with_name("CropWatAutoRunner.prev.log"))
@@ -477,12 +489,36 @@ def _activate_existing_instance() -> None:
     _launch_app_window()
 
 
+def _handoff_to_installed_copy() -> bool:
+    """v1.5.0 — เปิดแบบไฟล์เดียว (เช่น .exe เก่าใน Downloads) ทั้งที่เครื่องนี้ติดตั้งแบบติดตั้งไว้แล้ว:
+    คัดลอกค่าตั้งให้ (ถ้าแบบติดตั้งยังไม่มี) แล้วเปิดแบบติดตั้งแทน — ผู้ใช้จะได้ไม่มี 2 ชุดที่ค่าตั้งแยกกัน"""
+    try:
+        import subprocess
+
+        import app_paths
+
+        if not app_paths.is_frozen() or app_paths.is_installed():
+            return False
+        target = app_paths.installed_exe()
+        if target is None:
+            return False
+        app_paths.copy_settings_to_installed(app_paths.exe_dir() / "data")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("_MEI", "_PYI"))}
+        subprocess.Popen([str(target)], cwd=str(target.parent), env=env, close_fds=True)
+        return True
+    except Exception:  # noqa: BLE001 -- ส่งต่อไม่ได้ก็เปิดตัวนี้ตามปกติ
+        return False
+
+
 def main() -> None:
     _set_dpi_aware()
     if _port_in_use(HOST, PORT):
         # มีตัวเดิมรันอยู่แล้ว (เช่น ผู้ใช้ปิดหน้าต่างไปเฉยๆ แล้วดับเบิลคลิก .exe
         # ใหม่) — แค่เรียกหน้าต่างโปรแกรมของตัวเดิมขึ้นมาก็พอ ไม่ใช่ error
         _activate_existing_instance()
+        sys.exit(0)
+
+    if _handoff_to_installed_copy():
         sys.exit(0)
 
     # "--updated" = เปิดหลังอัปเดตอัตโนมัติ (ดู updater.py) — หน้าต่างเดิมของ

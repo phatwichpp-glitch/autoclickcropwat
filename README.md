@@ -49,6 +49,9 @@ backend/
   runner.py                 Background-thread orchestrator (year × candidate loop; hidden-desktop mode can run N CropWat windows in parallel, one year per window)
   state.py                  In-memory run state + pub/sub for WebSocket
   config.py                 Settings model (single input/output folder, planting calendar)
+  app_paths.py              Installed vs single-file build: where settings/logs live (installed = %LOCALAPPDATA%\CropWatAutoRunner)
+  updater.py                Update check + self-update (installer from v1.5.0; single-file copies move to the installer)
+  build.bat                 Builds dist\CropWatAutoRunner-Setup.exe (Inno Setup 6) + the single-file dist\CropWatAutoRunner.exe
   cropwat_controls.py       All CropWat control identifiers (see note below)
   cropwat_options.py        Read/write CropWat Settings → Options (%ProgramData%\CROPWAT\Cropwat.ini); option codes verified against CropWat 8.0
   automation/
@@ -59,6 +62,8 @@ backend/
     txt_parser.py           Parses CropWat's printed .txt output
     excel_writer.py         Builds Result / สรุป / หมายเหตุ sheets from parsed .txt files
   tests/                     Unit tests for the pure-logic pieces (no CropWat needed)
+installer/
+  CropWatAutoRunner.iss     Inno Setup script (per-user install, no admin; Thai wizard)
 frontend/
   index.html / app.js / style.css   Dashboard + Setup UI
 inspect_cropwat.py / inspect_menu.py   Scripts used to reverse-engineer CropWat's UI structure
@@ -97,6 +102,18 @@ Open `http://127.0.0.1:8000`. Before starting a run:
 
 **Don't use `--reload`** — the automation runs in a background thread tied to
 the process; a reload orphans it.
+
+## Building a release
+
+```bash
+cd backend
+build.bat
+```
+
+Needs Inno Setup 6 (`winget install JRSoftware.InnoSetup`). Attach **both** files to the GitHub
+Release: `dist\CropWatAutoRunner-Setup.exe` (the main download; installed copies update through it)
+and `dist\CropWatAutoRunner.exe` (v1.4.x updaters look for this name — single-file copies then
+offer to switch to the installed version and take their settings with them).
 
 ## Running tests
 

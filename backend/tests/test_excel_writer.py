@@ -159,3 +159,25 @@ def test_files_used_sheet_lists_files_and_flags_fallback(tmp_path):
     assert "12/1980" in r[10].value and r[0].fill.start_color.rgb.endswith("FCE4D6")
 
     assert rows[(1982, "01/04")][8].value == "ไม่มีบันทึก"
+
+
+def test_truncated_value_cell_is_flagged(tmp_path):
+    """ค่าที่ CropWat ตัดทศนิยม -> เซลล์ระบายสี + มี comment บอกที่มา + บรรทัดในแผ่นหมายเหตุ"""
+    txt_dir = tmp_path / "txt"
+    txt_dir.mkdir()
+    text = SAMPLE_TXT.replace(
+        "Actual irrigation requirement  41.0  mm", "Actual irrigation requirement -145.  mm"
+    ).replace("Potential water use by crop    399.3  mm", "Potential water use by crop    212.8  mm")
+    (txt_dir / "1990_0401.txt").write_text(text, encoding="cp1252")
+    out = tmp_path / "Result.xlsx"
+    build_result_sheet(txt_dir, out)
+    wb = load_workbook(out)
+    ws = wb["Result"]
+    flagged = [c for row in ws.iter_rows() for c in row if c.comment]
+    assert len(flagged) == 1
+    cell = flagged[0]
+    assert ws.cell(row=cell.row, column=2).value == "Actual irrigation requirement (mm)"
+    assert cell.value == -145.5  # 212.8 - 358.3
+    assert "±0.1" in cell.comment.text
+    remarks = [v for row in wb["หมายเหตุ"].iter_rows(values_only=True) for v in row if isinstance(v, str)]
+    assert any("ตัดทศนิยม" in v and "01/04" in v for v in remarks)
